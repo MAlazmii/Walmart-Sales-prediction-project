@@ -39,9 +39,11 @@ python flask_model_server.py
 
 Open `http://127.0.0.1:5000`. Flask serves the interface and its local API from that one address.
 
-The requirements cover the web/API layer. The included serialized model has no recorded training environment; its additional estimator dependencies and compatibility still need establishing before real predictions can be claimed. Loading is deferred until a prediction is requested, so inventory lookup works independently. A model-loading failure produces a controlled error rather than preventing the API from starting.
+The requirements cover the web/API layer. The included serialized model has no recorded training environment. Its estimator dependencies and compatibility still need establishing before making accuracy claims. Loading is deferred until a prediction is requested, so inventory lookup works independently. A model-loading failure produces a controlled error. A joblib model can execute code when loaded. Only use the bundled model from a trusted checkout and keep untrusted model files out of the project directory.
 
-For email, configure `SMTP_USERNAME`, `SMTP_PASSWORD`, and optionally `SMTP_SENDER` in the environment. Never commit these values. Email delivery requires working SMTP credentials. Debug mode is off unless `FLASK_DEBUG=1` is set.
+The server binds to `127.0.0.1` and accepts loopback hostnames. Use the browser interface served by this same local address. Requests with an `Origin` header must match that address for POST operations. The API accepts request bodies up to 64 KiB.
+
+Email delivery is disabled by default. For the local demo, set `SMTP_ENABLED=1`, `SMTP_USERNAME`, `SMTP_PASSWORD`, and optionally `SMTP_SENDER` in the environment before starting the server. Never commit SMTP credentials. Debug mode is off unless `FLASK_DEBUG=1` is set.
 
 ## Behavior and checks
 

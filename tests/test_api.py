@@ -107,3 +107,57 @@ def test_malformed_email_payload_is_rejected_without_sending(api,payload):
     with patch.object(module.mail,'send') as send:
         assert client.post('/send-email',json=payload).status_code==400
         send.assert_not_called()
+
+
+def configure_email(module, enabled):
+    module.app.config.update(
+        SMTP_ENABLED=enabled,
+        MAIL_USERNAME='operator@example.com',
+        MAIL_PASSWORD='test-value',
+        MAIL_DEFAULT_SENDER='operator@example.com',
+    )
+
+
+def test_email_requires_explicit_opt_in(api):
+    module, client = api
+    configure_email(module, enabled=False)
+    with patch.object(module.mail, 'send') as send:
+        response = client.post('/send-email', json={'email': 'reader@example.com', 'inventoryData': []})
+        assert response.status_code == 503
+        send.assert_not_called()
+
+
+def test_same_origin_email_remains_available_when_enabled(api):
+    module, client = api
+    configure_email(module, enabled=True)
+    with patch.object(module.mail, 'send') as send:
+        response = client.post(
+            '/send-email', base_url='http://127.0.0.1:5000',
+            headers={'Origin': 'http://127.0.0.1:5000'},
+            json={'email': 'reader@example.com', 'inventoryData': []},
+        )
+        assert response.status_code == 200
+        assert 'Access-Control-Allow-Origin' not in response.headers
+        send.assert_called_once()
+        assert send.call_args.args[0].recipients == ['reader@example.com']
+
+
+def test_browser_post_origin_must_match_the_local_app(api):
+    module, client = api
+    response = client.post('/predict', json=features(), headers={'Origin': 'http://localhost:4000'})
+    assert response.status_code == 403
+    assert 'Access-Control-Allow-Origin' not in response.headers
+    module.model.predict.assert_not_called()
+
+
+def test_only_loopback_hostnames_are_accepted(api):
+    _, client = api
+    assert client.get('/', base_url='http://localhost:5000').status_code == 200
+    assert client.get('/', base_url='http://invalid.example').status_code == 400
+
+
+def test_json_request_size_is_bounded(api):
+    module, client = api
+    response = client.post('/predict', json={'extra': ' ' * 65536})
+    assert response.status_code == 413
+    module.model.predict.assert_not_called()

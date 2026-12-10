@@ -1,16 +1,16 @@
 from flask import Flask, request, jsonify, send_from_directory
-from flask_cors import CORS
 from flask_mail import Mail, Message
 import joblib
 import csv
 import numpy as np
 import os
 import math
+import re
 
 app = Flask(__name__)
-#CORS(app)
-CORS(app, resources={r"/*": {"origins": "*"}}) 
-
+app.config['TRUSTED_HOSTS'] = ['127.0.0.1', 'localhost', '[::1]']
+app.config['MAX_CONTENT_LENGTH'] = 64 * 1024
+app.config['SMTP_ENABLED'] = os.environ.get('SMTP_ENABLED') == '1'
 
 app.config['MAIL_SERVER'] = 'smtp.gmail.com'  # Replace with your SMTP server address
 app.config['MAIL_PORT'] = 587  # Replace with your SMTP server port
@@ -30,6 +30,14 @@ inventory_csv_path = os.path.join(current_directory, 'test_with_last_known_inven
 model = None  # Loaded only when prediction is requested.
 
 
+@app.before_request
+def require_same_origin_post():
+    if request.method == 'POST':
+        origin = request.headers.get('Origin')
+        if origin is not None and origin != request.host_url.rstrip('/'):
+            return jsonify({'error': 'Submit this request from the local app'}), 403
+
+
 @app.route('/')
 def index():
     return send_from_directory(current_directory, 'index.html')
@@ -47,13 +55,6 @@ def style():
 
 @app.route('/send-email', methods=['POST'])
 def send_email():
-    if request.method == 'OPTIONS':
-        response = jsonify({'message': 'Preflight Request Handled'})
-        response.headers.add('Access-Control-Allow-Origin', '*')
-        response.headers.add('Access-Control-Allow-Headers', 'Content-Type')
-        response.headers.add('Access-Control-Allow-Methods', 'POST')
-        return response
-    
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return jsonify({"error": "A JSON object is required"}), 400
@@ -63,12 +64,16 @@ def send_email():
     inventory_data = data.get('inventoryData')
 
     keys = {'store', 'dept', 'date', 'isHoliday', 'inventory'}
-    if not isinstance(email, str) or '@' not in email or '\n' in email or '\r' in email:
+    if not isinstance(email, str) or len(email) > 254 or not re.fullmatch(r'[^\s,;<>@]+@[^\s,;<>@]+', email):
         return jsonify({'error': 'A valid email address is required'}), 400
     if not isinstance(inventory_data, list) or any(
         not isinstance(item, dict) or not keys.issubset(item) for item in inventory_data
     ):
         return jsonify({'error': 'Inventory records are required as a list'}), 400
+
+    required_settings = ('MAIL_USERNAME', 'MAIL_PASSWORD', 'MAIL_DEFAULT_SENDER')
+    if not app.config['SMTP_ENABLED'] or not all(app.config[key] for key in required_settings):
+        return jsonify({'error': 'Email is disabled. Configure SMTP for the local app to enable it.'}), 503
 
     # Construct email message
     msg = Message('Predictions and Inventory Data', recipients=[email])
@@ -93,7 +98,7 @@ Walmart Sales Prediction local prototype'''
     try:
         mail.send(msg)
         return jsonify({'message': 'Email sent successfully'}), 200
-    except Exception as e:
+    except Exception:
         return jsonify({'error': 'Email delivery failed; check SMTP configuration'}), 503
 
 def format_inventory_data(inventory_data):
@@ -103,17 +108,8 @@ def format_inventory_data(inventory_data):
     return formatted_data
 
 # Define endpoint for prediction
-@app.route('/predict', methods=['POST', 'OPTIONS'])
-
+@app.route('/predict', methods=['POST'])
 def predict():
-    if request.method == 'OPTIONS':
-        response = jsonify({'message': 'Preflight Request Handled'})
-        response.headers.add('Access-Control-Allow-Origin', '*')
-        response.headers.add('Access-Control-Allow-Headers', 'Content-Type')
-        response.headers.add('Access-Control-Allow-Methods', 'POST')
-        return response
-
-
     input_data = request.get_json(silent=True)
     fields = ['Store', 'Dept', 'Temperature', 'MarkDown1', 'MarkDown2',
               'MarkDown4', 'MarkDown5', 'Size', 'Type_A', 'Type_B', 'Type_C',
@@ -148,10 +144,7 @@ def predict():
         return jsonify({'error': 'Prediction unavailable; check the model environment'}), 503
 
     # Return prediction as JSON response
-    response = jsonify({'prediction': int(prediction)})
-    response.headers.add('Access-Control-Allow-Origin', '*')
-    return response
-
+    return jsonify({'prediction': int(prediction)})
 
 
 def load_csv(filename):
@@ -168,18 +161,8 @@ def load_csv(filename):
     return data    
 
 # Route to handle API requests
-@app.route('/get_data', methods=['GET', 'OPTIONS'])
-
-
+@app.get('/get_data')
 def get_data():
-
-    if request.method == 'OPTIONS':
-        response = jsonify({'message': 'Preflight Request Handled'})
-        response.headers.add('Access-Control-Allow-Origin', '*')
-        response.headers.add('Access-Control-Allow-Headers', 'Content-Type')
-        response.headers.add('Access-Control-Allow-Methods', 'GET')
-        return response 
-    
     store_number = request.args.get('store_number')
     dept_number = request.args.get('dept_number')
 
@@ -214,4 +197,4 @@ def get_data():
     return jsonify(results)
 
 if __name__ == '__main__':
-    app.run(debug=os.environ.get("FLASK_DEBUG") == "1")
+    app.run(host='127.0.0.1', debug=os.environ.get('FLASK_DEBUG') == '1')
