@@ -2,7 +2,11 @@
 
 A local Flask application for exploring weekly sales forecasts by store and department. The browser sends 14 features to a saved regression model and plots historical records with Chart.js. The inventory chart uses past sales as a proxy for stock levels.
 
-[Flask API](flask_model_server.py) · [API tests](tests/test_api.py) · [Browser tests](tests/frontend.test.cjs) · [Example request](#prediction-example) · [Model comparison](#original-model-comparison)
+[Flask API](flask_model_server.py) · [API tests](tests/test_api.py) · [Browser tests](tests/frontend.test.cjs) · [Example request](#prediction-example) · [Model comparison](#original-model-comparison) · [Offline benchmark](benchmarks/README.md)
+
+<img src="docs/forecast-panel.png" width="430" alt="The 2024 prototype showing an example weekly sales forecast of $53,920.">
+
+*Weekly sales panel from the 2024 prototype. The displayed amount illustrates the interface.*
 
 ## How it works
 
@@ -27,7 +31,9 @@ I compared five regressors using five-fold cross-validation and mean absolute er
 
 This repository contains the application and a saved model. The original training pipeline and individual fold predictions are unavailable here. The automated checks verify software behaviour only.
 
-**Proposed forecasting check.** Reserve the latest weeks as a chronological holdout. Fit preprocessing and the MLP on earlier weeks only. For a seasonal baseline, use sales for the same store and department 52 weeks earlier. Compare MAE on the same eligible rows and report holiday weeks separately.
+### Offline forecast benchmark
+
+The [standalone benchmark](benchmarks/README.md) compares a holiday-aware regression with the last known sale for each store and department. It holds out the latest eight weeks and reports mean absolute error on the same rows for both methods. The [five synthetic tests](benchmarks/test_weekly_sales.py) check the split, forecasts and fallback rules. This new comparison runs separately from the original MLP. A real-data run requires the original training CSV.
 
 ## Try the API without loading the model
 
