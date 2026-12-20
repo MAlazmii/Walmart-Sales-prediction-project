@@ -1,11 +1,16 @@
+import csv
+from hashlib import sha256
+from io import BytesIO
+import math
+import os
+from pathlib import Path
+import re
+
 from flask import Flask, request, jsonify, send_from_directory
 from flask_mail import Mail, Message
 import joblib
-import csv
 import numpy as np
-import os
-import math
-import re
+import pandas as pd
 
 app = Flask(__name__)
 app.config['TRUSTED_HOSTS'] = ['127.0.0.1', 'localhost', '[::1]']
@@ -24,10 +29,24 @@ mail = Mail(app)
 # Get the current directory
 current_directory = os.path.dirname(os.path.realpath(__file__))
 
-# Load the pre-trained model
+# The request contract defines names only. The saved estimator defines their order.
+FEATURES = frozenset({
+    'Store', 'Dept', 'Temperature', 'MarkDown1', 'MarkDown2', 'MarkDown4', 'MarkDown5',
+    'Size', 'Type_A', 'Type_B', 'Type_C', 'Month', 'Day', 'isHoliday',
+})
+MODEL_SHA256 = 'd341055cb027c08b2f349f2d54484a33a9ede4f79841630a1d0145d58dd78aa8'
+
 model_path = os.path.join(current_directory, 'trained_model2.pkl')
 inventory_csv_path = os.path.join(current_directory, 'test_with_last_known_inventory.csv')
 model = None  # Loaded only when prediction is requested.
+
+
+def load_saved_model():
+    # Verify the exact bytes passed to joblib before any deserialisation.
+    data = Path(model_path).read_bytes()
+    if sha256(data).hexdigest() != MODEL_SHA256:
+        raise ValueError('Unexpected model file')
+    return joblib.load(BytesIO(data))
 
 
 @app.before_request
@@ -111,13 +130,10 @@ def format_inventory_data(inventory_data):
 @app.route('/predict', methods=['POST'])
 def predict():
     input_data = request.get_json(silent=True)
-    fields = ['Store', 'Dept', 'Temperature', 'MarkDown1', 'MarkDown2',
-              'MarkDown4', 'MarkDown5', 'Size', 'Type_A', 'Type_B', 'Type_C',
-              'Month', 'Day', 'isHoliday']
     try:
-        if not isinstance(input_data, dict):
-            raise ValueError('A JSON object is required')
-        values = {key: float(input_data[key]) for key in fields}
+        if not isinstance(input_data, dict) or input_data.keys() != FEATURES:
+            raise ValueError('Expected exactly the 14 prediction features')
+        values = {key: float(value) for key, value in input_data.items()}
         if not all(math.isfinite(value) for value in values.values()):
             raise ValueError('Features must be finite numbers')
         for key, low, high in [('Store', 1, 45), ('Dept', 1, 99),
@@ -135,8 +151,12 @@ def predict():
     global model
     try:
         if model is None:
-            model = joblib.load(model_path)
-        prediction_values = np.asarray(model.predict(np.array([[values[key] for key in fields]]))).reshape(-1)
+            model = load_saved_model()
+        columns = model.feature_names_in_
+        if len(columns) != len(FEATURES) or set(columns) != FEATURES:
+            raise ValueError('Incompatible model feature names')
+        row = pd.DataFrame([values], columns=columns, dtype=float)
+        prediction_values = np.asarray(model.predict(row)).reshape(-1)
         if prediction_values.size != 1 or not np.isfinite(prediction_values[0]):
             raise ValueError('Model returned an invalid prediction')
         prediction = math.floor(float(prediction_values[0]))

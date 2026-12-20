@@ -1,8 +1,8 @@
 # Walmart Sales Prediction
 
-A local Flask application for exploring weekly sales forecasts by store and department. The browser sends 14 features to a saved regression model and plots historical records with Chart.js. The inventory chart uses past sales as a proxy for stock levels.
+A local Flask application for exploring weekly sales forecasts by store and department. The browser sends 14 named features to the API and plots historical records with Chart.js. The API orders each row using the saved regression model’s training columns. The inventory chart uses past sales as a proxy for stock levels.
 
-[Flask API](flask_model_server.py) · [API tests](tests/test_api.py) · [Browser tests](tests/frontend.test.cjs) · [Example request](#prediction-example) · [Model comparison](#original-model-comparison) · [Offline benchmark](benchmarks/README.md)
+[Flask API](flask_model_server.py) · [API tests](tests/test_api.py) · [Saved-model tests](tests/test_saved_model.py) · [Browser tests](tests/frontend.test.cjs) · [Example request](#prediction-example) · [Model comparison](#original-model-comparison) · [Offline benchmark](benchmarks/README.md)
 
 <img src="docs/forecast-panel.png" width="430" alt="The 2024 prototype showing an example weekly sales forecast of $53,920.">
 
@@ -35,45 +35,51 @@ This repository contains the application and a saved model. The original trainin
 
 The [standalone benchmark](benchmarks/README.md) compares a holiday-aware regression with the last known sale for each store and department. It holds out the latest eight weeks and reports mean absolute error on the same rows for both methods. The [five synthetic tests](benchmarks/test_weekly_sales.py) check the split, forecasts and fallback rules. This new comparison runs separately from the original MLP. A real-data run requires the original training CSV.
 
-## Try the API without loading the model
+## Run the checks
 
-The [checks workflow](.github/workflows/checks.yml) uses Python 3.11 and Node.js 22. From the repository root on macOS or Linux, run the Flask tests with a mock estimator and the browser tests with a local DOM.
+The [checks workflow](.github/workflows/checks.yml) uses Python 3.11 and Node.js 22. Start at the repository root on macOS or Linux. These commands exercise the API, browser and offline benchmark without loading the saved estimator.
 
 ```sh
 python3.11 -m venv .venv
 . .venv/bin/activate
 python -m pip install -r requirements-dev.txt
-python -m pytest --rootdir=. tests/test_api.py
+python -m pytest --rootdir=. tests/test_api.py benchmarks
 npm ci
 npm test
 ```
 
 The Flask tests check feature order, invalid requests, CSV errors and email settings. The browser tests cover form inputs, chart updates and out-of-order responses. They use test doubles for model inference, network calls and mail delivery.
 
+### Verify the saved model
+
+The full workflow also runs [three regression cases](tests/test_saved_model.py) against the original MLP. Each case compares an API response with a direct prediction on a row built independently in training order and a fixed expected result. Together they cover all three store types, both holiday flags and different markdowns. The inputs are synthetic. These checks establish that the API calls the model correctly. Measuring forecasting accuracy would require real sales outcomes.
+
+Only run the full suite with trusted code and model files. Joblib can execute code during loading. The server checks the SHA-256 digest of the original model before loading it.
+
+```sh
+python -m pytest --rootdir=. tests benchmarks
+```
+
 ### Prediction example
 
-The following `POST /predict` JSON body matches the [feature-order test](tests/test_api.py). The server builds the model input in a fixed order, regardless of how the client orders the keys.
+Send this body to `POST /predict`. The order of the JSON keys is arbitrary. The API validates the 14 names and constructs a pandas DataFrame using the estimator’s `feature_names_in_`. That puts the holiday flag in column three and store size in column four, even though the example sends temperature third.
 
 ```json
 {
-  "Store": 1, "Dept": 1, "Temperature": 55,
-  "MarkDown1": 0, "MarkDown2": 0, "MarkDown4": 0, "MarkDown5": 0,
-  "Size": 1000, "Type_A": 1, "Type_B": 0, "Type_C": 0,
-  "Month": 1, "Day": 1, "isHoliday": 0
+  "Store": 23, "Dept": 7, "Temperature": 61.5,
+  "MarkDown1": 35, "MarkDown2": 150, "MarkDown4": 850, "MarkDown5": 7,
+  "Size": 132456, "Type_A": 0, "Type_B": 1, "Type_C": 0,
+  "Month": 11, "Day": 25, "isHoliday": 1
 }
 ```
 
-The test supplies a mock output of `123.8`. The API rounds down and returns HTTP 200 with this illustrative response.
+For this input the original model predicts approximately 25,603.62. The API rounds down and returns HTTP 200.
 
 ```json
-{"prediction": 123}
+{"prediction": 25603}
 ```
 
-Run just this example and the invalid-input cases with the command below. The tests verify that requests with an invalid month or multiple store types return HTTP 400 before the model is called.
-
-```sh
-python -m pytest --rootdir=. tests/test_api.py -k 'test_valid_prediction_preserves_feature_order or test_invalid_prediction_returns_400_without_model_call'
-```
+Requests with missing or extra features, a month outside 1–12 or multiple store types return HTTP 400 before prediction.
 
 ## What's included
 
@@ -83,7 +89,7 @@ python -m pytest --rootdir=. tests/test_api.py -k 'test_valid_prediction_preserv
 | [`index.html`](index.html) | Prediction, inventory, and email forms |
 | [`script.js`](script.js) | Form handling, API requests, and inventory chart |
 | [`style.css`](style.css) | Browser interface styling |
-| [`requirements.txt`](requirements.txt) | Web/API dependencies |
+| [`requirements.txt`](requirements.txt) | Web and model dependencies |
 | `trained_model2.pkl` | Serialized prediction model loaded with joblib |
 | `test_with_last_known_inventory.csv` | Inventory records queried by store and department |
 
@@ -105,7 +111,7 @@ python flask_model_server.py
 
 Open `http://127.0.0.1:5000` for the forms. To check the inventory route without triggering a prediction, open `http://127.0.0.1:5000/get_data?store_number=1&dept_number=1` on the same machine.
 
-**Model compatibility.** The requirements cover the web layer. The saved estimator's original environment is undocumented, and compatible dependencies are required for real predictions. The first valid prediction request loads the model. Loading or inference failures return HTTP 503. A joblib file can execute code when loaded. Only load a model whose source you trust.
+**Model compatibility.** The requirements pin scikit-learn 1.2.2, the version recorded in the archived MLP. The first valid prediction request loads the estimator. A different model digest, missing or incompatible feature names, or a failed prediction returns HTTP 503. If you replace the model, review its provenance and schema, update the digest and rerun the regression cases with independently verified expectations.
 
 The server binds to `127.0.0.1` and accepts loopback hostnames. Use the browser interface served by this same local address. Requests with an `Origin` header must match that address for POST operations. The API accepts request bodies up to 64 KiB.
 

@@ -4,34 +4,76 @@ from unittest.mock import Mock, patch
 import numpy as np
 import pytest
 
+# Column order recorded in the 2024 MLP, independent of the API implementation.
+TRAINING_COLUMNS = (
+    'Store', 'Dept', 'isHoliday', 'Size', 'Temperature', 'MarkDown1', 'MarkDown2',
+    'MarkDown4', 'MarkDown5', 'Type_A', 'Type_B', 'Type_C', 'Day', 'Month',
+)
+
+
 @pytest.fixture
 def api():
     path = Path(__file__).resolve().parents[1] / 'flask_model_server.py'
     spec = importlib.util.spec_from_file_location('sales_server', path)
     module = importlib.util.module_from_spec(spec)
-    with patch('joblib.load', return_value=Mock(predict=Mock(return_value=np.array([123.8])))):
-        spec.loader.exec_module(module)
-    module.model = Mock(predict=Mock(return_value=np.array([123.8])))
+    spec.loader.exec_module(module)
+    module.model = Mock(feature_names_in_=np.array(TRAINING_COLUMNS),
+                        predict=Mock(return_value=np.array([123.8])))
     module.app.config.update(TESTING=True, MAIL_SUPPRESS_SEND=True)
     return module, module.app.test_client()
 
+
 def features():
-    return dict(Store=1,Dept=1,Temperature=55,MarkDown1=0,MarkDown2=0,MarkDown4=0,MarkDown5=0,Size=1000,Type_A=1,Type_B=0,Type_C=0,Month=1,Day=1,isHoliday=0)
+    return dict(Store=23, Dept=7, Temperature=61.5, MarkDown1=35, MarkDown2=150,
+                MarkDown4=850, MarkDown5=7, Size=132456, Type_A=0, Type_B=1,
+                Type_C=0, Month=11, Day=25, isHoliday=1)
 
-def test_valid_prediction_preserves_feature_order(api):
-    module,client=api
-    response=client.post('/predict',json=features())
-    assert response.status_code==200
-    assert response.json=={'prediction':123}
-    np.testing.assert_array_equal(module.model.predict.call_args.args[0],[[1,1,55,0,0,0,0,1000,1,0,0,1,1,0]])
 
-@pytest.mark.parametrize('payload',[{},[],{'Store':1},dict(features(),Type_B=1),dict(features(),isHoliday=2),dict(features(),Month=13),dict(features(),Temperature='nan')])
-def test_invalid_prediction_returns_400_without_model_call(api,payload):
-    module,client=api
-    response=client.post('/predict',json=payload)
-    assert response.status_code==400
+@pytest.mark.parametrize('columns', [TRAINING_COLUMNS, TRAINING_COLUMNS[::-1]])
+def test_valid_prediction_preserves_feature_order(api, columns):
+    module, client = api
+    module.model.feature_names_in_ = np.array(columns)
+    response = client.post('/predict', json=features())
+    assert response.status_code == 200
+    assert response.json == {'prediction': 123}
+    row = module.model.predict.call_args.args[0]
+    assert tuple(row.columns) == columns
+    assert row.to_dict('records') == [features()]
+
+
+@pytest.mark.parametrize('columns', [
+    None, TRAINING_COLUMNS[:-1], TRAINING_COLUMNS + ('CPI',),
+    TRAINING_COLUMNS[:-1] + ('Day',), TRAINING_COLUMNS[:-1] + ('Week',),
+])
+def test_incompatible_estimator_never_predicts(api, columns):
+    module, client = api
+    module.model.feature_names_in_ = columns
+    assert client.post('/predict', json=features()).status_code == 503
+    module.model.predict.assert_not_called()
+
+
+def test_changed_model_file_is_rejected_before_loading(api, tmp_path, monkeypatch):
+    module, client = api
+    bad_model = tmp_path / 'changed.pkl'
+    bad_model.write_bytes(b'not the original estimator')
+    monkeypatch.setattr(module, 'model_path', bad_model)
+    module.model = None
+    with patch.object(module.joblib, 'load') as load:
+        assert client.post('/predict', json=features()).status_code == 503
+        load.assert_not_called()
+
+
+@pytest.mark.parametrize('payload', [
+    {}, [], {'Store': 1}, dict(features(), Type_A=1), dict(features(), isHoliday=2),
+    dict(features(), Month=13), dict(features(), Temperature='nan'), dict(features(), Extra=0),
+])
+def test_invalid_prediction_returns_400_without_model_call(api, payload):
+    module, client = api
+    response = client.post('/predict', json=payload)
+    assert response.status_code == 400
     assert 'error' in response.json
     module.model.predict.assert_not_called()
+
 
 def test_inventory_is_independent_of_working_directory(api,tmp_path,monkeypatch):
     _,client=api
