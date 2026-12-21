@@ -1,5 +1,4 @@
 let latestInventory = [];
-let inventoryChart = null;
 let predictionRequest = 0;
 let inventoryRequest = 0;
 
@@ -54,78 +53,48 @@ async function sendData() {
     }
 }
 
-async function getDataAndPlotGraph() {
+async function lookupSales() {
     const requestId = ++inventoryRequest;
     latestInventory = [];
-    if (inventoryChart) { inventoryChart.destroy(); inventoryChart = null; }
-    var storeNumber = document.getElementById("storeSelect").value;
-    var deptNumber = document.getElementById("deptSelect").value;
-
+    const output = document.getElementById("previousSale");
+    output.textContent = "Looking up sales…";
+    const store = document.getElementById("storeSelect").value;
+    const dept = document.getElementById("deptSelect").value;
     try {
-        const response = await fetch(`/get_data?store_number=${storeNumber}&dept_number=${deptNumber}`, {
-            method: 'GET',
-            mode: 'cors'
-        });
-
-        if (!response.ok) {
-            throw new Error('Network response was not ok');
-        }
-
-        const data = await response.json();
-
-        if (!Array.isArray(data)) throw new Error(data.error || "Invalid inventory response");
-        const normalizedData = data.map(row => {
-            const inventory = Number(row.Last_Known_Inventory);
-            if (!Number.isFinite(inventory)) throw new Error("Invalid inventory value");
-            return {...row, Last_Known_Inventory: inventory};
-        });
+        const response = await fetch(`/get_data?store_number=${store}&dept_number=${dept}`);
+        if (!response.ok) throw new Error("Lookup failed");
+        const rows = await response.json();
         if (requestId !== inventoryRequest) return;
-        latestInventory = normalizedData;
-
-        // Extract dates and inventory levels from data
-        const dates = normalizedData.map(row => row.Date);
-        const inventory = normalizedData.map(row => row.Last_Known_Inventory);
-
-        // Call function to plot graph
-        plotGraph(dates, inventory);
+        if (!Array.isArray(rows)) throw new Error("Invalid response");
+        if (!rows.length) {
+            output.textContent = "No previous sale available";
+            return;
+        }
+        // Each target week repeats the same earlier sale. No observation date is recorded.
+        const amount = rows[0].Last_Known_Inventory;
+        if (!Number.isFinite(amount) || rows.some(row =>
+            row.Store !== store || row.Dept !== dept || row.Last_Known_Inventory !== amount
+        )) throw new Error("Inconsistent sales data");
+        const price = new Intl.NumberFormat("en-US", {style: "currency", currency: "USD"});
+        output.textContent = `Store ${store}, department ${dept}: ${price.format(amount)}`;
+        latestInventory = [{store, dept, inventory: amount}];
     } catch (error) {
         if (requestId !== inventoryRequest) return;
-        alert("Inventory unavailable. Check the local server and try again.");
+        output.textContent = "Sales unavailable. Check the local server and try again.";
     }
 }
 
-function plotGraph(xValues, yValues) {
-    if (!yValues.length) return;
-    inventoryChart = new Chart("myChart", {
-        type: "line",
-        data: {
-            labels: xValues,
-            datasets: [{
-                fill: false,
-                lineTension: 1,
-                backgroundColor: "rgba(0,0,255,1.0)",
-                borderColor: "#6e985f",
-                data: yValues,
-                pointStyle: 'circle', // Change the point style to circle
-                pointRadius: 3, // Adjust the point radius
-                pointBackgroundColor: '#74b45c', // Set the color of the points
-                pointBorderColor: '#92be82', // Set the border color of the points
-                pointBorderWidth: 1 ,// Set the border width of the points
-                fontWeight: 200 
-              }]
-        },
-        options: {
-            legend: { display: false },
-            scales: {
-                yAxes: [{ ticks: { min: Math.min(...yValues) - 1, max: Math.max(...yValues) + 1 } }],
-            }
-        }
+for (const id of ["storeSelect", "deptSelect"]) {
+    document.getElementById(id).addEventListener("change", () => {
+        ++inventoryRequest;
+        latestInventory = [];
+        document.getElementById("previousSale").textContent = "Look up sales for this selection.";
     });
 }
 
 document.getElementById("inventory_form").addEventListener("submit", function(event) {
     event.preventDefault();
-    getDataAndPlotGraph();
+    lookupSales();
 });
 
 document.getElementById("email-form").addEventListener("submit", function(event) {
@@ -137,18 +106,8 @@ document.getElementById("email-form").addEventListener("submit", function(event)
     // Get prediction data
     const predictionData = document.getElementById("predictionResult").textContent;
 
-    // Use the same records as the chart, rather than a removed table.
-    const inventoryData = latestInventory.map(row => ({
-        store: row.Store, dept: row.Dept, date: row.Date,
-        isHoliday: row.IsHoliday, inventory: row.Last_Known_Inventory
-    }));
-
-    // Prepare data to send to Flask API
-    const data = {
-        email,
-        predictionData,
-        inventoryData
-    };
+    // Preserve the original API field name for existing clients.
+    const data = {email, predictionData, inventoryData: latestInventory};
 
     // Send data to Flask API
     fetch('/send-email', {

@@ -1,6 +1,6 @@
 # Walmart Sales Prediction
 
-A local Flask application for exploring weekly sales forecasts by store and department. The browser sends 14 named features to the API and plots historical records with Chart.js. The API orders each row using the saved regression model’s training columns. The inventory chart uses past sales as a proxy for stock levels.
+A local Flask application for exploring weekly sales forecasts by store and department. The browser sends 14 named features to the API. The API orders each row using the saved regression model’s training columns. A separate lookup shows the last observed weekly sales for a store and department. The dataset contains no stock counts.
 
 [Flask API](flask_model_server.py) · [API tests](tests/test_api.py) · [Saved-model tests](tests/test_saved_model.py) · [Browser tests](tests/frontend.test.cjs) · [Example request](#prediction-example) · [Model comparison](#original-model-comparison) · [Offline benchmark](benchmarks/README.md)
 
@@ -12,7 +12,7 @@ A local Flask application for exploring weekly sales forecasts by store and depa
 
 ```mermaid
 flowchart TD
-    UI["Browser forms and Chart.js"] --> API["Flask API"]
+    UI["Browser forms"] --> API["Flask API"]
     API -->|POST /predict| Check["Validate 14 features"]
     Check --> Model["Saved regressor"]
     API -->|GET /get_data| Filter["Filter by store and department"]
@@ -21,7 +21,7 @@ flowchart TD
     Mail --> SMTP["SMTP disabled by default"]
 ```
 
-The chart works independently of model inference. The browser discards stale responses when requests overlap, so a slow earlier lookup cannot replace a newer result.
+The sales lookup works independently of model inference. The browser discards stale responses when requests overlap, so a slow earlier lookup cannot replace a newer result.
 
 ## Original model comparison
 
@@ -48,7 +48,7 @@ npm ci
 npm test
 ```
 
-The Flask tests check feature order, invalid requests, CSV errors and email settings. The browser tests cover form inputs, chart updates and out-of-order responses. They use test doubles for model inference, network calls and mail delivery.
+The Flask tests check feature order, invalid requests, CSV errors and email settings. The browser tests cover form inputs, sales lookups and out-of-order responses. They use test doubles for model inference, network calls and mail delivery.
 
 ### Verify the saved model
 
@@ -85,21 +85,29 @@ Requests with missing or extra features, a month outside 1–12 or multiple stor
 
 | File | Purpose |
 | --- | --- |
-| [`flask_model_server.py`](flask_model_server.py) | Prediction, inventory lookup, and email API handlers |
-| [`index.html`](index.html) | Prediction, inventory, and email forms |
-| [`script.js`](script.js) | Form handling, API requests, and inventory chart |
+| [`flask_model_server.py`](flask_model_server.py) | Prediction, previous sales lookup, and email API handlers |
+| [`index.html`](index.html) | Prediction, sales lookup, and email forms |
+| [`script.js`](script.js) | Form handling, API requests, and sales display |
 | [`style.css`](style.css) | Browser interface styling |
 | [`requirements.txt`](requirements.txt) | Web and model dependencies |
 | `trained_model2.pkl` | Serialized prediction model loaded with joblib |
-| `test_with_last_known_inventory.csv` | Inventory records queried by store and department |
+| `test_with_last_known_inventory.csv` | Previous sales repeated across forecast dates |
 
 ## Request flow
 
 | Route | Input | Output |
 | --- | --- | --- |
 | `POST /predict` | Store, department, temperature, markdowns, size, store type, month, day, and holiday flag | Predicted weekly sales |
-| `GET /get_data` | `store_number` and `dept_number` | Matching rows from the local CSV |
-| `POST /send-email` | Recipient and client-supplied prediction/inventory data | Email delivery attempt through Flask-Mail |
+| `GET /get_data` | `store_number` and `dept_number` | Rows with a previous sale, or an empty list |
+| `POST /send-email` | Recipient and client-supplied forecast and previous sales | Email delivery attempt through Flask-Mail |
+
+### Previous sales
+
+The CSV and JSON retain the legacy name `Last_Known_Inventory`. It holds a dollar amount. Each `Date` is a forecast target, so the interface and email show one amount without an observation date. For example, store 1 and department 1 return 39 rows with the same $27,390.81. The email payload keeps `inventoryData` with one entry per displayed result, e.g. `[{"store":"1","dept":"1","inventory":27390.81}]`, or `[]` if none was selected.
+
+- A valid lookup with no previous sale (e.g. store 5, department 99) returns HTTP 200 and `[]`. The browser shows “No previous sale available”.
+- Blank fields are skipped. Zero and negative amounts are retained.
+- Invalid selections return HTTP 400. A missing file, malformed row or invalid numeric value in the selected data returns HTTP 503.
 
 ## Run the local interface
 
@@ -109,7 +117,7 @@ With the virtual environment above active, start Flask from the repository root.
 python flask_model_server.py
 ```
 
-Open `http://127.0.0.1:5000` for the forms. To check the inventory route without triggering a prediction, open `http://127.0.0.1:5000/get_data?store_number=1&dept_number=1` on the same machine.
+Open `http://127.0.0.1:5000` for the forms. To check the sales lookup without triggering a prediction, open `http://127.0.0.1:5000/get_data?store_number=1&dept_number=1` on the same machine.
 
 **Model compatibility.** The requirements pin scikit-learn 1.2.2, the version recorded in the archived MLP. The first valid prediction request loads the estimator. A different model digest, missing or incompatible feature names, or a failed prediction returns HTTP 503. If you replace the model, review its provenance and schema, update the digest and rerun the regression cases with independently verified expectations.
 

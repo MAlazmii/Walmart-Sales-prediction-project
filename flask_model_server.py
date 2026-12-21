@@ -82,37 +82,26 @@ def send_email():
     prediction_data = data.get('predictionData')
     inventory_data = data.get('inventoryData')
 
-    keys = {'store', 'dept', 'date', 'isHoliday', 'inventory'}
+    keys = {'store', 'dept', 'inventory'}
     if not isinstance(email, str) or len(email) > 254 or not re.fullmatch(r'[^\s,;<>@]+@[^\s,;<>@]+', email):
         return jsonify({'error': 'A valid email address is required'}), 400
     if not isinstance(inventory_data, list) or any(
-        not isinstance(item, dict) or not keys.issubset(item) for item in inventory_data
+        not isinstance(item, dict) or not keys.issubset(item)
+        or type(item['inventory']) not in (int, float)
+        or (isinstance(item['inventory'], float) and not math.isfinite(item['inventory']))
+        for item in inventory_data
     ):
-        return jsonify({'error': 'Inventory records are required as a list'}), 400
+        return jsonify({'error': 'Expected a list of previous sales'}), 400
 
     required_settings = ('MAIL_USERNAME', 'MAIL_PASSWORD', 'MAIL_DEFAULT_SENDER')
     if not app.config['SMTP_ENABLED'] or not all(app.config[key] for key in required_settings):
         return jsonify({'error': 'Email is disabled. Configure SMTP for the local app to enable it.'}), 503
 
-    # Construct email message
-    msg = Message('Predictions and Inventory Data', recipients=[email])
-    msg.body = f'''Dear User,
-
-Thank you so much for visiting our site and using our prediction service. We truly appreciate your interest and trust in our platform.
-
-Here are the predictions and inventory data you requested:
-
-Prediction Data: {prediction_data}
-
-Inventory Data:
-{format_inventory_data(inventory_data)}
-
-We hope this information is helpful to you. If you have any further questions or need assistance, please don't hesitate to contact us.
-
-Thank you once again for choosing our platform.
-
-Best regards,
-Walmart Sales Prediction local prototype'''
+    msg = Message('Weekly sales forecast and previous sales', recipients=[email])
+    msg.body = (
+        f"Weekly sales forecast: {prediction_data or 'No forecast supplied'}\n\n"
+        f"Last observed weekly sales:\n{format_inventory_data(inventory_data)}"
+    )
 
     try:
         mail.send(msg)
@@ -121,10 +110,13 @@ Walmart Sales Prediction local prototype'''
         return jsonify({'error': 'Email delivery failed; check SMTP configuration'}), 503
 
 def format_inventory_data(inventory_data):
-    formatted_data = ''
-    for item in inventory_data:
-        formatted_data += f"Store: {item['store']}, Dept: {item['dept']}, Date: {item['date']}, Is Holiday: {item['isHoliday']}, Inventory: {item['inventory']}\n"
-    return formatted_data
+    # Older clients send a copy for every forecast date. Report each sale once.
+    lines = dict.fromkeys(
+        f"Store {item['store']}, department {item['dept']}: ${item['inventory']:,.2f}"
+        for item in inventory_data
+    )
+    return '\n'.join(lines) or 'No previous sale supplied.'
+
 
 # Define endpoint for prediction
 @app.route('/predict', methods=['POST'])
@@ -199,19 +191,23 @@ def get_data():
     try:
         data = load_csv(inventory_csv_path)
     except (OSError, csv.Error, TypeError, ValueError):
-        return jsonify({'error': 'Inventory data unavailable'}), 503
+        return jsonify({'error': 'Sales data unavailable'}), 503
 
     # Search for data matching store_number and dept_number
     results = []
     try:
         for row in data:
             if row['Store'] == str(store) and row['Dept'] == str(dept):
-                inventory = float(row['Last_Known_Inventory'])
+                # These dates are forecast targets. A blank means no prior sale.
+                value = row['Last_Known_Inventory'].strip()
+                if not value:
+                    continue
+                inventory = float(value)
                 if not math.isfinite(inventory):
                     raise ValueError
                 results.append({**row, 'Last_Known_Inventory': inventory})
     except (KeyError, TypeError, ValueError):
-        return jsonify({'error': 'Inventory data unavailable'}), 503
+        return jsonify({'error': 'Sales data unavailable'}), 503
 
     # Return results in JSON format
     return jsonify(results)
