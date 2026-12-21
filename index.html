@@ -22,8 +22,6 @@ rel="stylesheet">
 href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=PT+Sans+Caption:wght@400;700&family=Pacifico&display=swap"
 rel="stylesheet">
 <title>Prediction Form</title>
-<script
-src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/2.9.4/Chart.js"></script>
 <!-- Your other CSS and JavaScript files -->
 
 <script src="script.js" defer></script>
@@ -109,20 +107,14 @@ required><br>
 <p class="result_text_number" id="predictionResult"></p>
 </div>
 
-<!-- <h1 class="prediction_text">Inventory Levels</h1>
-
-<ul class="responsive-table"></ul> -->
-
-<h1 class="prediction_text">Inventory Levels</h1>
-
-<canvas id="myChart"
-class="myChart"></canvas>
+<h2 class="prediction_text">Last observed weekly sales</h2>
+<output id="previousSale" aria-live="polite">Select a store and department to look up sales.</output>
 
 </div>
 
 <div class="form_flex">
 
-<h1 class="Inventory_email">Inventory and email <br> Portal</h1>
+<h1 class="Inventory_email">Previous sales <br> and email</h1>
 <!--<p class="fill_heading">Fill the form for the prediction</p> -->
 <form class="form_box" id="inventory_form">
 <label for="storeSelect">Select Store:</label>
@@ -132,7 +124,7 @@ class="myChart"></canvas>
 <select class="input" id="deptSelect"></select><br><br>
 
 <input class="_button" type="submit"
-value="Check Inventory">
+value="Look up sales">
 </form>
 <form class="form_email" id="email-form">
 <label for="email">Email Address:</label>

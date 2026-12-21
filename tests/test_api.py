@@ -120,14 +120,14 @@ def test_malformed_inventory_csv_returns_controlled_error(api, tmp_path, monkeyp
     monkeypatch.setattr(module, 'inventory_csv_path', csv_path)
     response = client.get('/get_data?store_number=1&dept_number=1')
     assert response.status_code == 503
-    assert response.json == {'error': 'Inventory data unavailable'}
+    assert response.json == {'error': 'Sales data unavailable'}
 
 def test_missing_inventory_csv_returns_controlled_error(api, tmp_path, monkeypatch):
     module, client = api
     monkeypatch.setattr(module, 'inventory_csv_path', tmp_path / 'missing.csv')
     response = client.get('/get_data?store_number=1&dept_number=1')
     assert response.status_code == 503
-    assert response.json == {'error': 'Inventory data unavailable'}
+    assert response.json == {'error': 'Sales data unavailable'}
 
 @pytest.mark.parametrize('path, content_type', [
     ('/', 'text/html'), ('/script.js', 'text/javascript'), ('/style.css', 'text/css')
@@ -203,3 +203,41 @@ def test_json_request_size_is_bounded(api):
     response = client.post('/predict', json={'extra': ' ' * 65536})
     assert response.status_code == 413
     module.model.predict.assert_not_called()
+
+
+def test_missing_previous_sale_is_not_a_server_error(api):
+    _, client = api
+    response = client.get('/get_data?store_number=5&dept_number=99')
+    assert response.status_code == 200
+    assert response.json == []
+
+
+@pytest.mark.parametrize('amount', [0, -12.75])
+def test_blank_rows_do_not_hide_recorded_sales(api, tmp_path, monkeypatch, amount):
+    module, client = api
+    path = tmp_path / 'sales.csv'
+    path.write_text(
+        'Store,Dept,Date,IsHoliday,Last_Known_Inventory\n'
+        '1,1,2024-01-01,False,  \n'
+        f'1,1,2024-01-08,False,{amount}\n', encoding='utf-8'
+    )
+    monkeypatch.setattr(module, 'inventory_csv_path', path)
+    response = client.get('/get_data?store_number=1&dept_number=1')
+    assert response.status_code == 200
+    assert [row['Last_Known_Inventory'] for row in response.json] == [amount]
+
+
+def test_email_reports_previous_sale_once_without_forecast_dates(api):
+    module, client = api
+    configure_email(module, enabled=True)
+    item = {'store': '1', 'dept': '1', 'inventory': 27390.81, 'isHoliday': 'False'}
+    with patch.object(module.mail, 'send') as send:
+        response = client.post('/send-email', json={
+            'email': 'reader@example.com',
+            'inventoryData': [dict(item, date=d) for d in ['2012-11-02', '2012-11-09']],
+        })
+        assert response.status_code == 200
+        message = send.call_args.args[0]
+        assert 'inventory' not in (message.subject + message.body).lower()
+        assert '2012-' not in message.body
+        assert message.body.count('$27,390.81') == 1
